@@ -1,0 +1,86 @@
+version: '3.8'
+
+services:
+  git-server:
+    build:
+      context: ./git-server
+      dockerfile: Dockerfile
+    container_name: git-mirror-ssh
+    ports:
+      - "${GIT_SSH_PORT:-2222}:22"
+    volumes:
+      - git-repos:/git/repos
+      - git-keys:/home/git/.ssh
+    networks:
+      - git-mirror-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pgrep", "-x", "sshd"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: git-mirror-backend
+    ports:
+      - "${BACKEND_PORT:-5000}:5000"
+    environment:
+      - NODE_ENV=${NODE_ENV:-production}
+      - BACKEND_PORT=5000
+      - GIT_REPOS_PATH=/git/repos
+      - SYNC_INTERVAL=${SYNC_INTERVAL:-*/5 * * * *}
+      - MAX_SYNC_LOGS=${MAX_SYNC_LOGS:-100}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    volumes:
+      - git-repos:/git/repos:ro
+    networks:
+      - git-mirror-network
+    depends_on:
+      git-server:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - REACT_APP_API_URL=${REACT_APP_API_URL:-http://localhost:5000/api}
+    container_name: git-mirror-frontend
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    networks:
+      - git-mirror-network
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  git-repos:
+    driver: local
+    name: git-mirror-repos
+  git-keys:
+    driver: local
+    name: git-mirror-keys
+
+networks:
+  git-mirror-network:
+    driver: bridge
+    name: git-mirror-network
